@@ -19,7 +19,7 @@ function hdd() {
         local ARRSSD=(${(s/ /)}$(
             lsblk -d -o NAME,ROTA         |
             grep -E "sd[a-z].*0"          |
-            sed -re 's/(sd[a-z]).*$/\1/g' |
+            sed -Ee 's/(sd[a-z]).*$/\1/g' |
             tr '\n' ' '
         ))
         local EXCEPT=(${(s/ /)HDD_EXCEPTIONS})
@@ -36,7 +36,7 @@ function hdd() {
         local STRPAIRS=$(
             lsblk -o NAME,LABEL                                 |
             grep -E 'sd[a-z][0-9]'                              |
-            sed -re 's/.*(sd[a-z])[0-9]/\1/g' -e 's/  */§/g'    |
+            sed -Ee 's/.*(sd[a-z])[0-9]/\1/g' -e 's/  */§/g'    |
             tr '\n' ' ')
         local ARRPAIRS=(${(s/ /)STRPAIRS})
         for pair in $ARRPAIRS; do
@@ -76,19 +76,19 @@ function hdd() {
 
     # Gets all available SCSI/SATA drives (and others identified with prefix 'sd')
     function hdd_get_scsi() {
-        echo $( ls -1 /dev | sed -n 's/sd.$/\0/p' )
+        echo $( ls -1 /dev | sed -n '/sd.$/p' )
     }
 
 
     # Gets all available NVMe drives
     function hdd_get_nvme() {
-        echo $( ls -1 /dev | sed -n 's/nvme.n.$/\0/p' )
+        echo $( ls -1 /dev | sed -n '/nvme.n.$/p' )
     }
 
 
     # Gets all available drives: SCSI/SATA and NVMe
     function hdd_get_all() {
-        echo $( ls -1 /dev | sed -ne 's/nvme.n.$/\0/p' -e 's/sd.$/\0/p' )
+        echo $( ls -1 /dev | sed -ne '/nvme.n.$/p' -e '/sd.$/p' )
     }
 
 
@@ -112,7 +112,7 @@ function hdd() {
     function hdd_get_exceptions() {
         hdd_add_ssd_as_exception
         local HDD_ELEMS=(${(s/ /)HDD_EXCEPTIONS})
-        (IFS='|' ; HDD_TEMP=${HDD_ELEMS/#/\\\/dev\\\/} ; echo "${^HDD_TEMP}" | sed -e 's/|/\\|/g')
+        (IFS='|' ; HDD_TEMP=${HDD_ELEMS/#/\\\/dev\\\/} ; echo "${^HDD_TEMP}")
     }
 
 
@@ -149,12 +149,15 @@ function hdd() {
             fi
 
             if [ $HDD_SUCCESS -eq 0 ]; then
-                HDD_EXEC_SUCCESS+=("$HDD_HDPARM\n")
                 if [[ $1 == "-y" ]]; then
-                    echo "$HDD_HDPARM\n" | sed -rz -e 's/\n(.*):\n(.*)\n/\     -> \1:\2/g' | sed -rz -e 's/issuing/issued/g'
+                    local message=${HDD_HDPARM//$'\n'/}
+                    print -r -- "     -> ${message//issuing/issued}"
+                else
+                    local state=$(printf '%s\n' "$HDD_HDPARM" | awk '/drive state is:/ {print $NF; exit}')
+                    HDD_EXEC_SUCCESS+=("$drive ${state:-unknown}")
                 fi
             else
-                HDD_EXEC_ERROR+=("$HDD_HDPARM\n")
+                HDD_EXEC_ERROR+=("${HDD_HDPARM:-${drive}: hdparm failed}")
             fi
         done
 
@@ -168,41 +171,29 @@ function hdd() {
 
             # Command: status
             ("-C")
-                local HDD_OUTPUT=()
-                for output in $HDD_EXEC_SUCCESS; do
-                    HDD_OUTPUT+=("$(
-                        echo $output                                |
-                        sed -rz                                     \
-                            -e 's/ drive state is://g'              \
-                            -e 's/\n\n/\n/g'                        \
-                            -e 's/:\n/:/g'                          \
-                            -e 's/\n([^:]*):\s*([^\n]*)/\1 \2\n/g'
-                    )\n")
-                done
-
                 # Only here we need the partition labels
                 hdd_get_partition_labels
 
                 HDD_EXECUTE=$(
-                    local HDD_HEADER=$( printf "%12sC%17s" '' '' | sed -re 's/\ /─/g' )
+                    local HDD_HEADER=$( printf "%12sC%17s" '' '' | sed 's/ /─/g' )
                     HDD_HEADER=$( printf "%5sL%sR" '' $HDD_HEADER )
 
                     echo $HDD_HEADER | sed -e 's/L/┌/g' -e 's/R/┐/g' -e 's/C/┬/g'
                     printf "%5s│ $(font bold)%10s$(font reset) │ $(font bold)%-15s$(font reset) │ $(font bold)%s$(font reset)\n" '' 'DRIVE' 'STATUS' 'PARTITIONS'
                     echo $HDD_HEADER | sed -e 's/L/├/g' -e 's/R/┤/g' -e 's/C/┼/g'
-                    for line in $HDD_OUTPUT; do
+                    for line in $HDD_EXEC_SUCCESS; do
                         e=(${(s/ /)line})
-                        printf "%5s│ %10s │ §§§%15s │ $(font fg 241)%s$(font reset)\n" " " "${e[1]}" "${e[2][1,-3]}" "${HDD_PARTITIONS[${e[1]}][1,-3]}"
+                        printf "%5s│ %10s │ §§§%15s │ $(font fg 241)%s$(font reset)\n" " " "${e[1]}" "${e[2]}" "${HDD_PARTITIONS[${e[1]}][1,-3]}"
                     done
                     echo $HDD_HEADER | sed -e 's/L/└/g' -e 's/R/┘/g' -e 's/C/┴/g'
                 )
 
-                echo $HDD_EXECUTE                                                           |
-                sed -r                                                                      \
-                    -e "s/(\§{3})(\s*)(unknown)/$(font fg 238)\3\2$(font reset)/g"          \
-                    -e "s/(\§{3})(\s*)(active\/idle)/$(font fg_green)\3\2$(font reset)/g"   \
-                    -e "s/(\§{3})(\s*)(standby)/$(font fg_yellow)\3\2$(font reset)/g"       \
-                    -e "s/(\§{3})(\s*)(sleep)/$(font fg_red)\3\2$(font reset)/g"
+                echo $HDD_EXECUTE                                                                   |
+                sed -E                                                                              \
+                    -e "s/(§{3})([[:space:]]*)(unknown)/$(font fg 238)\3\2$(font reset)/g"          \
+                    -e "s/(§{3})([[:space:]]*)(active\/idle)/$(font fg_green)\3\2$(font reset)/g"   \
+                    -e "s/(§{3})([[:space:]]*)(standby)/$(font fg_yellow)\3\2$(font reset)/g"       \
+                    -e "s/(§{3})([[:space:]]*)(sleep)/$(font fg_red)\3\2$(font reset)/g"
                 ;;
         esac
 
@@ -210,7 +201,7 @@ function hdd() {
         if [[ ! -z $HDD_EXEC_ERROR ]]; then
             echo "\nThe following $(font fg_red)errors$(font reset) were safely caught:"
             for error in $HDD_EXEC_ERROR; do
-                echo "    -> $error" | sed -rz -e "s/\n/ /g" -e "s/$/\n/"
+                print -r -- "    -> ${error//$'\n'/ }"
             done
             HDD_CONTROLLED_ERROR=1
         fi
@@ -302,7 +293,7 @@ function hdd() {
             if [ $HDD_SUCCESS -eq 0 ]; then
                 HDD_EXEC_SUCCESS+=("$drive $HDD_TEMP")
             else
-                HDD_EXEC_ERROR+=("$HDD_TEMP\n")
+                HDD_EXEC_ERROR+=("$HDD_TEMP")
             fi
         done
 
@@ -314,7 +305,7 @@ function hdd() {
             # Only here we need the partition labels
             hdd_get_partition_labels
 
-            local HDD_HEADER=$( printf "%12sC%13s" '' '' | sed -re 's/\ /─/g' )
+            local HDD_HEADER=$( printf "%12sC%13s" '' '' | sed 's/ /─/g' )
             HDD_HEADER=$( printf "%5sL%sR" '' $HDD_HEADER )
 
             echo $HDD_HEADER | sed -e 's/L/┌/g' -e 's/R/┐/g' -e 's/C/┬/g'
@@ -333,7 +324,7 @@ function hdd() {
         if [[ ! -z $HDD_EXEC_ERROR ]]; then
             echo "\nThe following $(font fg_red)errors$(font reset) were safely caught:"
             for error in $HDD_EXEC_ERROR; do
-                echo "    -> $error" | sed -rz -e "s/\n/ /g" -e "s/$/\n/"
+                print -r -- "    -> ${error//$'\n'/ }"
             done
             HDD_CONTROLLED_ERROR=1
         fi
@@ -447,7 +438,7 @@ function hdd() {
         fi
 
         if [[ $HDD_OPER != "TEMP" && $HDD_EXCLUDE != "" ]]; then
-            HDD_DRIVES=$(echo $HDD_DRIVES | sed -e "s/$HDD_EXCLUDE//g" )
+            HDD_DRIVES=$(echo $HDD_DRIVES | sed -E -e "s/$HDD_EXCLUDE//g" )
         fi
         echo "     $(font bold underline)Exceptions$(font reset):        $(font fg 241)$(hdd_printf $HDD_EXCLUDE)$(font reset)"
         echo "     $(font bold underline)Selected drives$(font reset):   $(font fg 241)$(hdd_printf $HDD_DRIVES)$(font reset)"
